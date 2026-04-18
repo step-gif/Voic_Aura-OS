@@ -1,62 +1,53 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
-
-// Օգտագործում ենք Admin Client-ը՝ բոլոր օգտատերերի տվյալներին հասանելիություն ունենալու համար
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
-);
-
-const TELEGRAM_API = `https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`;
+import { supabase } from '@/lib/supabase';
 
 export async function GET(req: Request) {
+  // Անվտանգության ստուգում Vercel Cron-ի համար
+  const authHeader = req.headers.get('authorization');
+  if (authHeader !== `Bearer ${process.env.CRON_SECRET}` && process.env.NODE_ENV === 'production') {
+    return new Response('Unauthorized', { status: 401 });
+  }
+
   try {
-    // 1. Ստանում ենք այն առաջադրանքները, որոնք ավարտված չեն 
-    // և ունեն Chat ID կցված իրենց ստեղծողի պրոֆիլում
-    const { data: tasks, error } = await supabaseAdmin
+    const today = new Date().toISOString().split('T')[0];
+
+    // Ստանում ենք այսօրվա չկատարված գործերը և դրանց հետ կապված Telegram ID-ները
+    const { data: tasks, error } = await supabase
       .from('tasks')
-      .select(`
-        id,
-        title,
-        status,
-        due_date,
-        profiles!inner(telegram_chat_id)
-      `)
-      .neq('status', 'ավարտված'); 
+      .select('*, profiles(telegram_chat_id)')
+      .eq('status', 'չսկսված')
+      .eq('due_date', today);
 
     if (error) throw error;
 
-    let messagesSent = 0;
+    const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 
-    // 2. Անցնում ենք առաջադրանքների վրայով և վերլուծում ժամանակը
-    for (const task of tasks) {
-      // Եթե առաջադրանքն ունի due_date (վերջնաժամկետ), ստուգում ենք այն
-      // Այս օրինակում մենք ուղարկում ենք, եթե հիշեցումը ակտուալ է (կարող ես փոխել տրամաբանությունը)
+    // Շրջանցում ենք TypeScript-ի խիստ ստուգումը Build-ի ժամանակ
+    for (const task of (tasks as any[])) {
       const chatId = task.profiles?.telegram_chat_id;
-      
-      if (chatId) {
-        // Ձևավորում ենք նամակը
-        const messageText = `🔔 <b>Հիշեցում:</b>\n\n📌 <b>Առաջադրանք:</b> ${task.title}\n📊 <b>Կարգավիճակ:</b> ${task.status}\n\n<i>Խնդրում ենք չմոռանալ ավարտել սա:</i>`;
 
-        // 3. Ուղարկում ենք Telegram
-        await fetch(TELEGRAM_API, {
+      if (chatId) {
+        const message = `🔔 *Առավոտյան հիշեցում:*\n\n📌 ${task.title}\n⏱ Տևողություն: ${task.estimated_minutes} րոպե\n🔥 Կարևորություն: ${task.priority}`;
+
+        await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: chatId,
-            text: messageText,
-            parse_mode: 'HTML'
-          })
+            text: message,
+            parse_mode: 'Markdown',
+          }),
         });
-
-        messagesSent++;
       }
     }
 
-    return NextResponse.json({ success: true, messagesSent });
+    return NextResponse.json({ 
+      success: true, 
+      processed_tasks: tasks?.length || 0 
+    });
 
-  } catch (error) {
-    console.error('Reminder Error:', error);
-    return NextResponse.json({ error: 'Սխալ հիշեցումներ ուղարկելիս' }, { status: 500 });
+  } catch (error: any) {
+    console.error('Cron Job սխալ:', error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
