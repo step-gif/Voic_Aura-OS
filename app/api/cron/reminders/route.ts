@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 
-export async function GET(req: Request) {
+export const dynamic = 'force-dynamic'; // Սա Vercel-ին ստիպում է միշտ թարմ տվյալներ կարդալ
+
+export async function GET() {
   try {
     const now = new Date();
     // Հայաստանի ժամանակը (UTC+4)
@@ -10,7 +12,7 @@ export async function GET(req: Request) {
     const today = amTime.toISOString().split('T')[0];
     const currentTime = amTime.toISOString().split('T')[1].substring(0, 5); 
 
-    // 1. Փնտրում ենք այսօրվա գործերը, որոնց ժամը հասել է
+    // Փնտրում ենք այսօրվա գործերը, որոնց ժամը հասել է
     const { data: tasks, error } = await supabase
       .from('tasks')
       .select('*')
@@ -24,12 +26,12 @@ export async function GET(req: Request) {
     const TELEGRAM_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 
     if (!tasks || tasks.length === 0) {
-      return NextResponse.json({ success: true, message: "No tasks to alert" });
+      return NextResponse.json({ success: true, message: "No tasks found for this time" });
     }
 
     for (const task of (tasks as any[])) {
       if (task.telegram_chat_id) {
-        const message = `⏰ *ՀԻՇԵՑՈՒՄ!*\n\n📌 *${task.title}*\n📝 ${task.description}\n\n🔥 Կարևորություն՝ ${task.priority}`;
+        const message = `⏰ *ՀԻՇԵՑՈՒՄ!*\n\n📌 *${task.title}*\n📝 ${task.description || 'Նկարագրություն չկա'}\n\n🔥 Կարևորություն՝ ${task.priority}`;
 
         const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`, {
           method: 'POST',
@@ -42,18 +44,13 @@ export async function GET(req: Request) {
         });
 
         if (res.ok) {
-          // Նշում ենք, որ հիշեցումն ուղարկված է
-          await supabase
-            .from('tasks')
-            .update({ reminder_sent: true })
-            .eq('id', task.id);
+          await supabase.from('tasks').update({ reminder_sent: true }).eq('id', task.id);
         }
       }
     }
 
     return NextResponse.json({ success: true, sent: tasks.length });
   } catch (error: any) {
-    console.error('Cron Error:', error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
