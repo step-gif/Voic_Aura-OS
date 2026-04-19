@@ -5,42 +5,46 @@ export async function POST(req: Request) {
   try {
     const formData = await req.formData();
     const audioFile = formData.get('audio') as Blob;
-    const userId = formData.get('user_id') as string;
-
-    if (!audioFile) return NextResponse.json({ error: 'Ձայնային ֆայլը բացակայում է' }, { status: 400 });
+    const userId = formData.get('user_id') as string | null; 
 
     const groqApiKey = process.env.GROQ_API_KEY;
 
-    // ՓՈՒԼ 1: Speech-to-Text (Groq Whisper)
+    // 1. Whisper STT - Հայերենի բարելավված հուշում
     const groqFormData = new FormData();
     groqFormData.append('file', audioFile, 'audio.webm');
     groqFormData.append('model', 'whisper-large-v3');
     groqFormData.append('language', 'hy');
+    groqFormData.append('prompt', 'Աուրա, նախագիծ, բյուջե, եկամուտ, դիզայն, հանդիպում, շտապ, հիշեցրու ժամը, նկարագրություն:');
 
-    const groqResponse = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    const sttRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${groqApiKey}` },
       body: groqFormData
     });
-    const { text: transcribedText } = await groqResponse.json();
+    const { text: transcribedText } = await sttRes.json();
 
-    // ՓՈՒԼ 2: Թարմացված AI Վերլուծություն (Մանրամասն և Ժամանակով)
+    // 2. Llama 3.3 - Սրբագրիչ և Բիզնես Ստրատեգ
     const systemPrompt = `
-      Դու պրոֆեսիոնալ Architect և Interior Designer-ի անձնական օգնականն ես:
-      Քո նպատակն է ստեղծել ՄԱՆՐԱՄԱՍՆ և կառուցվածքային առաջադրանքի քարտ:
-      
-      Վերադարձրու ՄԻԱՅՆ JSON այս ձևաչափով.
+      Դու Aura OS-ն ես: Վերլուծիր հայերեն տեքստը և ստեղծիր JSON:
+      ԿԱՆՈՆՆԵՐ:
+      - Description: Ստեղծիր մանրամասն և գրագետ նկարագրություն հայերենով:
+      - project_name: Նախագծի անունը (եթե կա):
+      - estimated_revenue: Գումարը (եթե կա):
+      - due_time: Եթե ժամ է նշվում, դիր HH:MM ֆորմատով:
+      - Work_type: "Main" կամ "Side":
+      - Sub_steps: 3 պրոֆեսիոնալ քայլ:
+
+      JSON:
       {
-        "title": "Հակիրճ և դիպուկ վերնագիր",
-        "description": "Գրիր մանրամասն բացատրություն: Օգտագործիր կետեր (bullets), եթե կան քայլեր: Ավելացրու մասնագիտական շեշտադրումներ դիզայնի կամ շինարարության վերաբերյալ",
-        "priority": "բարձր" կամ "միջին" կամ "ցածր",
-        "estimated_minutes": Թիվ (օրինակ՝ 60),
-        "due_date": "YYYY-MM-DD" (եթե չի նշվում՝ այսօրվա ամսաթիվը),
-        "due_time": "HH:MM" (եթե օգտատերը նշում է կոնկրետ ժամ, օրինակ՝ 'ժամը 5-ին', դիր 17:00, եթե չկա՝ null)
+        "title": "...", "description": "...", "category": "Work",
+        "project_name": "...", "estimated_revenue": 0,
+        "sub_steps": ["...", "...", "..."], "focus_level": 1,
+        "due_date": "YYYY-MM-DD", "due_time": "HH:MM", "work_type": "Main",
+        "assignee": "Ինձ", "frequency": "once"
       }
     `;
 
-    const llmResponse = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    const llmRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${groqApiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -50,29 +54,19 @@ export async function POST(req: Request) {
       })
     });
 
-    const llmData = await llmResponse.json();
+    const llmData = await llmRes.json();
     const taskData = JSON.parse(llmData.choices[0].message.content);
 
-    // ՓՈՒԼ 3: Պահպանում Supabase-ում
-    const { data, error } = await supabase
-      .from('tasks')
-      .insert([{
-        title: taskData.title,
-        description: taskData.description,
-        priority: taskData.priority,
-        estimated_minutes: taskData.estimated_minutes,
-        due_date: taskData.due_date,
-        due_time: taskData.due_time, // Նոր դաշտ
-        creator_id: userId,
-        status: 'չսկսված'
-      }])
-      .select();
+    // 3. Անվտանգ Պահպանում
+    const { data, error } = await supabase.from('tasks').insert([{
+      ...taskData,
+      status: 'չսկսված',
+      creator_id: userId
+    }]).select();
 
     if (error) throw error;
     return NextResponse.json({ success: true, task: data[0] });
-
-  } catch (error: any) {
-    console.error(error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }

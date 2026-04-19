@@ -5,179 +5,186 @@ import { supabase } from '@/lib/supabase';
 
 export default function Home() {
   const [tasks, setTasks] = useState<any[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'ակտիվ' | 'ավարտված' | 'բոլորը'>('ակտիվ');
-  
-  // Խմբագրման վիճակ
-  const [editingTask, setEditingTask] = useState<any>(null);
-
   const [isRecording, setIsRecording] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [editingTask, setEditingTask] = useState<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
 
+  const energyLimit = 20;
+  const today = new Date().toISOString().split('T')[0];
+
   const fetchTasks = async () => {
-    setIsLoading(true);
-    const { data } = await supabase.from('tasks').select('*').order('created_at', { ascending: false });
+    const { data } = await supabase.from('tasks').select('*').order('due_date', { ascending: true });
     if (data) setTasks(data);
-    setIsLoading(false);
   };
 
-  useEffect(() => { fetchTasks(); }, []);
+  useEffect(() => {
+    fetchTasks();
+    if ("Notification" in window) Notification.requestPermission();
 
-  // Ձայնագրման ֆունկցիաներ (նույնը)
+    // ⏰ ԱԿՏԻՎ ՀԻՇԵՑՈՒՄՆԵՐԻ ՀԱՄԱԿԱՐԳ
+    const interval = setInterval(() => {
+      const now = new Date();
+      const currentTime = now.getHours().toString().padStart(2, '0') + ":" + now.getMinutes().toString().padStart(2, '0');
+      
+      tasks.forEach(t => {
+        if (t.due_time?.substring(0, 5) === currentTime && t.status !== 'կատարված') {
+          new Notification("🔔 AURA OS: ՀԻՇԵՑՈՒՄ", { body: `${t.title}\n${t.description || ''}` });
+          const audio = new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3');
+          audio.play().catch(() => {});
+        }
+      });
+    }, 60000);
+
+    return () => clearInterval(interval);
+  }, [tasks]);
+
   const startRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream);
-      mediaRecorderRef.current = mediaRecorder;
+      const mr = new MediaRecorder(stream);
+      mediaRecorderRef.current = mr;
       audioChunksRef.current = [];
-      mediaRecorder.ondataavailable = (e) => audioChunksRef.current.push(e.data);
-      mediaRecorder.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        await sendAudioToServer(audioBlob);
+      mr.ondataavailable = (e) => audioChunksRef.current.push(e.data);
+      mr.onstop = async () => {
+        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        setIsProcessing(true);
+        const fd = new FormData();
+        fd.append('audio', blob);
+        await fetch('/api/voice', { method: 'POST', body: fd });
+        await fetchTasks();
+        setIsProcessing(false);
       };
-      mediaRecorder.start();
+      mr.start();
       setIsRecording(true);
-    } catch (err) { alert("Խնդրում ենք միացնել խոսափողը"); }
+    } catch (err) { alert("Միկրոֆոնը անջատված է:"); }
   };
 
-  const stopRecording = () => { if (mediaRecorderRef.current) { mediaRecorderRef.current.stop(); setIsRecording(false); } };
-
-  const sendAudioToServer = async (blob: Blob) => {
-    setIsProcessing(true);
-    const formData = new FormData();
-    formData.append('audio', blob);
-    await fetch('/api/voice', { method: 'POST', body: formData });
-    await fetchTasks();
-    setIsProcessing(false);
-  };
-
-  // ԳՈՐԾՈՂՈՒԹՅՈՒՆՆԵՐ
-  const markAsDone = async (id: string) => {
-    await supabase.from('tasks').update({ status: 'կատարված' }).eq('id', id);
-    fetchTasks();
-  };
+  const stopRecording = () => { mediaRecorderRef.current?.stop(); setIsRecording(false); };
 
   const deleteTask = async (id: string) => {
-    if (confirm("Վստա՞հ եք, որ ուզում եք ջնջել այս առաջադրանքը:")) {
+    if (confirm("Ջնջե՞լ այս առաջադրանքը:")) {
       await supabase.from('tasks').delete().eq('id', id);
       fetchTasks();
     }
   };
 
-  const saveEdit = async () => {
-    if (!editingTask) return;
-    const { error } = await supabase.from('tasks').update({
-      title: editingTask.title,
-      description: editingTask.description,
-      priority: editingTask.priority,
-      due_date: editingTask.due_date,
-      due_time: editingTask.due_time,
-      estimated_minutes: editingTask.estimated_minutes
-    }).eq('id', editingTask.id);
-    
-    if (!error) {
-      setEditingTask(null);
-      fetchTasks();
-    }
-  };
+  // Ստատիստիկա
+  const stats = tasks.reduce((acc, t) => {
+    acc[t.work_type === 'Main' ? 'Main' : 'Side'] += (t.focus_level || 0);
+    if(t.status !== 'կատարված') acc.rev += (Number(t.estimated_revenue) || 0);
+    return acc;
+  }, { Main: 0, Side: 0, rev: 0 });
 
-  const filteredTasks = tasks.filter(t => 
-    activeTab === 'ակտիվ' ? t.status !== 'կատարված' : activeTab === 'ավարտված' ? t.status === 'կատարված' : true
-  );
+  const totalEnergy = stats.Main + stats.Side || 1;
+  const currentEnergy = tasks.filter(t => t.due_date === today && t.status !== 'կատարված').reduce((acc, t) => acc + (t.focus_level || 0), 0);
 
   return (
-    <main className="min-h-screen bg-slate-50 p-4 md:p-10 font-sans text-slate-900">
-      <div className="max-w-6xl mx-auto">
-        <header className="flex flex-col items-center mb-10">
-          <h1 className="text-3xl font-black mb-6 uppercase tracking-tight text-slate-800">
-            HY <span className="text-indigo-600">Workflow</span>
-          </h1>
-          
-          <button 
-            onMouseDown={startRecording} onMouseUp={stopRecording}
-            className={`w-20 h-20 rounded-full flex items-center justify-center transition-all shadow-xl ${isRecording ? 'bg-red-500 scale-110 animate-pulse' : 'bg-indigo-600 hover:bg-indigo-700'}`}
-          >
-            <svg className="w-8 h-8 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"></path></svg>
-          </button>
-          <p className="mt-3 text-sm font-bold text-slate-400">{isRecording ? 'ԼՍՈՒՄ ԵՄ...' : isProcessing ? 'ՄՇԱԿՈՒՄ...' : 'ՊԱՀԵՔ ՁԱՅՆԱԳՐԵԼՈՒ ՀԱՄԱՐ'}</p>
-        </header>
-
-        <div className="flex gap-4 mb-8 overflow-x-auto pb-2">
-          {['ակտիվ', 'ավարտված', 'բոլորը'].map(tab => (
-            <button key={tab} onClick={() => setActiveTab(tab as any)} className={`px-5 py-2 rounded-full text-xs font-black uppercase tracking-widest transition-all ${activeTab === tab ? 'bg-indigo-600 text-white shadow-lg' : 'bg-white text-slate-400 border'}`}>
-              {tab}
-            </button>
-          ))}
+    <div className="max-w-7xl mx-auto p-4 md:p-10 font-sans bg-[#F9FAFB] min-h-screen">
+      {/* HEADER */}
+      <header className="flex flex-col md:flex-row justify-between items-center mb-10 gap-8">
+        <div>
+          <h1 className="text-4xl font-black tracking-tighter text-slate-900 uppercase italic">Aura <span className="text-indigo-600">OS</span></h1>
+          <p className="text-[10px] font-bold text-slate-400 uppercase tracking-[0.3em]">Business & Productivity Dashboard</p>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredTasks.map(task => (
-            <div key={task.id} className="group bg-white rounded-3xl p-6 border border-slate-100 shadow-sm hover:shadow-xl transition-all relative">
-              <div className="flex justify-between items-start mb-4">
-                <span className={`text-[10px] font-black px-2 py-1 rounded-md uppercase ${task.priority === 'բարձր' ? 'bg-red-50 text-red-500' : 'bg-green-50 text-green-500'}`}>
-                  {task.priority}
-                </span>
-                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button onClick={() => setEditingTask(task)} className="p-2 bg-slate-50 hover:bg-indigo-50 text-slate-400 hover:text-indigo-600 rounded-lg">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
-                  </button>
-                  <button onClick={() => deleteTask(task.id)} className="p-2 bg-slate-50 hover:bg-red-50 text-slate-400 hover:text-red-600 rounded-lg">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-                  </button>
+        <div className="flex gap-6 items-center">
+            <div className="text-right">
+                <span className="text-[10px] font-black text-slate-400 uppercase">Energy ({currentEnergy}/{energyLimit})</span>
+                <div className="flex gap-1 mt-1">
+                    {[...Array(energyLimit)].map((_, i) => (
+                        <div key={i} className={`w-1.5 h-5 rounded-full ${i < currentEnergy ? 'bg-indigo-600' : 'bg-slate-200'}`} />
+                    ))}
                 </div>
-              </div>
-              
-              <h3 className="font-bold text-lg mb-2 leading-tight">{task.title}</h3>
-              <p className="text-slate-500 text-sm mb-6 line-clamp-3">{task.description}</p>
-
-              <div className="flex flex-wrap gap-3 mt-auto pt-4 border-t border-slate-50 text-[11px] font-bold text-slate-400">
-                <div className="flex items-center gap-1">
-                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
-                  {task.due_date}
-                </div>
-                {task.due_time && (
-                  <div className="flex items-center gap-1 text-indigo-500">
-                    <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-                    ԺԱՄԸ՝ {task.due_time.substring(0,5)}
-                  </div>
-                )}
-                {task.status !== 'կատարված' && (
-                  <button onClick={() => markAsDone(task.id)} className="ml-auto text-indigo-600 hover:text-indigo-800">ԱՎԱՐՏԵԼ</button>
-                )}
-              </div>
             </div>
-          ))}
+            <button onMouseDown={startRecording} onMouseUp={stopRecording} className={`w-20 h-20 rounded-full flex items-center justify-center shadow-xl transition-all ${isRecording ? 'bg-red-500 animate-pulse scale-110' : 'bg-slate-900 hover:scale-105'}`}>
+                <div className="w-2 h-2 rounded-full bg-white" />
+            </button>
         </div>
+      </header>
+
+      {/* STATS */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-10">
+        <section className="bg-white p-8 rounded-[32px] shadow-sm border border-slate-100 flex flex-col justify-center">
+          <div className="flex justify-between items-end mb-4">
+              <h2 className="text-xs font-black uppercase text-slate-400 tracking-widest">Energy Audit</h2>
+              <span className="text-[10px] font-bold text-indigo-600 uppercase">{Math.round((stats.Main/totalEnergy)*100)}% Core Focus</span>
+          </div>
+          <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden"><div className="h-full bg-indigo-600" style={{ width: `${(stats.Main/totalEnergy)*100}%` }} /></div>
+        </section>
+        <section className="bg-indigo-600 p-8 rounded-[32px] shadow-lg text-white">
+          <h2 className="text-xs font-black uppercase text-indigo-200 tracking-widest mb-2">Pipeline Revenue</h2>
+          <div className="text-5xl font-black tracking-tighter">${stats.rev.toLocaleString()}</div>
+        </section>
       </div>
 
-      {/* EDIT MODAL */}
+      {/* GRID */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {tasks.map(task => (
+          <div key={task.id} className={`p-6 rounded-[35px] border-l-[6px] bg-white shadow-sm hover:shadow-xl transition-all flex flex-col border-indigo-500 ${task.status === 'կատարված' ? 'opacity-40 grayscale' : ''}`}>
+            <div className="flex justify-between items-start mb-4">
+              <div className="flex flex-wrap gap-2">
+                <span className="text-[9px] font-black uppercase bg-slate-100 px-2 py-1 rounded-md text-slate-500">{task.project_name}</span>
+                {task.estimated_revenue > 0 && <span className="text-[9px] font-black uppercase bg-green-100 px-2 py-1 rounded-md text-green-600">${task.estimated_revenue}</span>}
+              </div>
+              <div className="flex gap-1">
+                <button onClick={() => setEditingTask(task)} className="p-1.5 hover:bg-slate-50 rounded-full">✏️</button>
+                <button onClick={() => deleteTask(task.id)} className="p-1.5 hover:bg-red-50 text-red-400 rounded-full transition-colors">✕</button>
+              </div>
+            </div>
+
+            <h3 className="text-lg font-bold text-slate-800 leading-tight mb-2">{task.title}</h3>
+            
+            {/* DESCRIPTION */}
+            <p className="text-[11px] text-slate-500 italic mb-4 border-l-2 border-slate-100 pl-3 leading-relaxed">
+              {task.description || "Նկարագրություն չկա"}
+            </p>
+
+            {/* CHECKLIST */}
+            {task.sub_steps?.length > 0 && (
+              <div className="space-y-2 mb-6 bg-slate-50/50 p-4 rounded-2xl flex-1">
+                {task.sub_steps.map((step: string, i: number) => (
+                  <div key={i} className="flex items-start gap-2 text-[10px] font-bold text-slate-600 uppercase tracking-tighter">
+                    <div className="w-1.5 h-1.5 rounded-full bg-indigo-400 mt-1.5 shrink-0" />
+                    {step}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between border-t border-slate-50 pt-4 mt-auto">
+              <div className="flex flex-col">
+                 <span className="text-[10px] font-black text-slate-400 uppercase">Reminder</span>
+                 <span className="text-xs font-bold text-indigo-600 uppercase tracking-tighter">🔔 {task.due_time || 'ASAP'}</span>
+              </div>
+              <button onClick={async () => { const s = task.status === 'կատարված' ? 'չսկսված' : 'կատարված'; await supabase.from('tasks').update({ status: s }).eq('id', task.id); fetchTasks(); }} className={`px-5 py-2 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all ${task.status === 'կատարված' ? 'bg-green-500 text-white' : 'bg-slate-900 text-white'}`}>
+                {task.status === 'կատարված' ? 'DONE' : 'FINISH'}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* MODAL */}
       {editingTask && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl">
-            <h2 className="text-xl font-black mb-6 uppercase tracking-tight">Խմբագրել</h2>
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-[40px] p-8 max-w-md w-full shadow-2xl">
+            <h2 className="text-xl font-black mb-6 uppercase text-slate-800 tracking-tight">Խմբագրել</h2>
             <div className="space-y-4">
-              <input type="text" value={editingTask.title} onChange={e => setEditingTask({...editingTask, title: e.target.value})} className="w-full p-3 rounded-xl border font-bold" placeholder="Վերնագիր" />
-              <textarea value={editingTask.description} onChange={e => setEditingTask({...editingTask, description: e.target.value})} className="w-full p-3 rounded-xl border text-sm h-32" placeholder="Նկարագրություն" />
+              <input type="text" value={editingTask.title} onChange={e => setEditingTask({...editingTask, title: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border-none font-bold" />
+              <textarea value={editingTask.description} onChange={e => setEditingTask({...editingTask, description: e.target.value})} className="w-full p-4 rounded-xl bg-slate-50 border-none text-sm h-24 resize-none" placeholder="Նկարագրություն" />
               <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="text-[10px] font-black text-slate-400 uppercase">Ամսաթիվ</label>
-                  <input type="date" value={editingTask.due_date} onChange={e => setEditingTask({...editingTask, due_date: e.target.value})} className="w-full p-2 rounded-xl border text-sm" />
-                </div>
-                <div>
-                  <label className="text-[10px] font-black text-slate-400 uppercase">Ժամը</label>
-                  <input type="time" value={editingTask.due_time || ''} onChange={e => setEditingTask({...editingTask, due_time: e.target.value})} className="w-full p-2 rounded-xl border text-sm" />
-                </div>
+                <input type="time" value={editingTask.due_time || ''} onChange={e => setEditingTask({...editingTask, due_time: e.target.value})} className="w-full p-3 rounded-xl bg-indigo-50 border-none text-indigo-600 font-bold" />
+                <input type="number" value={editingTask.estimated_revenue || 0} onChange={e => setEditingTask({...editingTask, estimated_revenue: Number(e.target.value)})} className="w-full p-3 rounded-xl bg-green-50 border-none text-green-700 font-black text-xs" />
               </div>
             </div>
             <div className="flex gap-3 mt-8">
-              <button onClick={() => setEditingTask(null)} className="flex-1 py-3 font-bold text-slate-400">ՉԵՂԱՐԿԵԼ</button>
-              <button onClick={saveEdit} className="flex-1 py-3 bg-indigo-600 text-white rounded-xl font-bold shadow-lg shadow-indigo-100">ՊԱՀՊԱՆԵԼ</button>
+              <button onClick={() => setEditingTask(null)} className="flex-1 py-4 font-bold text-slate-400 uppercase text-[10px]">Չեղարկել</button>
+              <button onClick={async () => { await supabase.from('tasks').update(editingTask).eq('id', editingTask.id); setEditingTask(null); fetchTasks(); }} className="flex-[2] py-4 bg-indigo-600 text-white rounded-xl font-black uppercase text-[10px] shadow-lg shadow-indigo-200">Պահպանել</button>
             </div>
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }
